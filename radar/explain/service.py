@@ -55,15 +55,16 @@ def gather(conn: psycopg.Connection, case_id: int) -> dict[str, Any] | None:
         return None
     filings = conn.execute(
         """SELECT cf.role, f.form, f.filed_date, f.meta->'item402'->>'section_text' AS item402,
-                  f.meta->>'amendment_description' AS note
+                  COALESCE(f.meta->>'amendment_description', f.meta->>'revision_note') AS note
            FROM case_filing cf JOIN filing f USING (accession)
            WHERE cf.case_id = %s ORDER BY f.filed_date, f.accession""",
         (case_id,),
     ).fetchall()
     warnings = [f for f in filings if f["role"] in ("warning", "warning_amendment")]
     amendments = [f for f in filings if f["role"] == "amendment"]
+    revisions = [f for f in filings if f["role"] == "revision"]
     words = [f["item402"] for f in warnings if f["item402"]]
-    words += [f["note"] for f in filings if f["role"] == "amendment" and f["note"]]
+    words += [f["note"] for f in filings if f["role"] in ("amendment", "revision") and f["note"]]
     periods = [
         _iso(r["period_end"])
         for r in conn.execute(
@@ -81,6 +82,8 @@ def gather(conn: psycopg.Connection, case_id: int) -> dict[str, Any] | None:
         period_ends=periods if warnings else [],
         amendment_form=amendments[0]["form"] if amendments else None,
         amendment_date=_iso(amendments[0]["filed_date"]) if amendments else None,
+        revision_form=revisions[0]["form"] if revisions else None,
+        revision_date=_iso(revisions[0]["filed_date"]) if revisions else None,
     )
     return {"case": facts, "words": "\n\n".join(words), "view": view}
 
@@ -215,7 +218,9 @@ def audit(conn: psycopg.Connection, limit: int | None = None) -> dict[str, Any]:
         if g is None:
             continue
         c = g["case"]
-        known = {d for d in [c.warning_date, c.amendment_date, *c.period_ends] if d}
+        known = {
+            d for d in [c.warning_date, c.amendment_date, c.revision_date, *c.period_ends] if d
+        }
         known |= {d for p in g["view"] for d in (p.start, p.end) if d}
         known |= {iso for _s, iso in dates(g["words"]) if iso}
         e = Explanation(

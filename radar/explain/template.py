@@ -42,6 +42,8 @@ class CaseFacts:
     period_ends: list[str] = field(default_factory=list)  # ISO dates named in the notice
     amendment_form: str | None = None  # first restating amendment, for cases with no 8-K
     amendment_date: str | None = None
+    revision_form: str | None = None  # regular report that corrected the figures (M5)
+    revision_date: str | None = None
 
 
 @dataclass
@@ -226,7 +228,13 @@ def _walk(prev: dict[str, str | None], node: str) -> list[str]:
 # --- sentences -----------------------------------------------------------------------------
 
 
-FORM_NAMES = {"10-K/A": "annual report", "10-Q/A": "quarterly report"}
+FORM_NAMES = {
+    "10-K/A": "annual report",
+    "10-Q/A": "quarterly report",
+    "10-K": "annual report",
+    "10-KT": "transition report",
+    "10-Q": "quarterly report",
+}
 
 
 def _notice(case: CaseFacts) -> str:
@@ -237,6 +245,13 @@ def _notice(case: CaseFacts) -> str:
         return (
             f"{who} filed an amended {kind} ({case.amendment_form}){when} that changes figures "
             "it had previously reported."
+        )
+    if case.warning_date is None and case.revision_form:
+        kind = FORM_NAMES.get(case.revision_form, "report")
+        when = f" filed on {long_date(case.revision_date)}" if case.revision_date else ""
+        return (
+            f"In its {kind} ({case.revision_form}){when}, {who} corrected an error in "
+            "figures it had previously reported."
         )
     when = f" on {long_date(case.warning_date)}" if case.warning_date else ""
     ends = sorted(set(case.period_ends))
@@ -270,8 +285,8 @@ def _plan(case: CaseFacts) -> str | None:
     return {
         "BIG_R": "It is restating and reissuing those statements (a “Big R” restatement).",
         "LITTLE_R": (
-            "It is correcting the figures in later filings instead of reissuing the old ones "
-            "(a “little r” revision)."
+            "It corrected the comparative figures in a later report instead of reissuing the "
+            "old statements (a “little r” revision)."
         ),
     }.get(case.case_type)
 
@@ -401,8 +416,13 @@ def _path_sentence(path: list[str]) -> str | None:
 def _headline(
     case: CaseFacts, causes: list[Cause], lead: tuple[str, str, Decimal] | None, w: _Writer
 ) -> str:
+    corrected_quietly = case.warning_date is None  # no Item 4.02 notice: amended or revised
     if lead is None:
-        return f"{case.company} warns its financial statements can't be relied on"
+        if case.warning_date is not None:
+            return f"{case.company} warns its financial statements can't be relied on"
+        if case.revision_form and not case.amendment_form:
+            return f"{case.company} corrects previously reported figures"
+        return f"{case.company} restates previously reported figures"
     _text, item, adj = lead
     name = catalog().items[item].name.lower()
     shown = next(f.shown for f in w.facts if f.item == item and f.field == "adjustment")
@@ -411,7 +431,8 @@ def _headline(
         verb = "lowers"
     elif item == "net_income":
         verb = "raises"
-    subject = causes[0].label if causes else "Restatement"
+    fallback = "Correction" if corrected_quietly and case.case_type == "LITTLE_R" else "Restatement"
+    subject = causes[0].label if causes else fallback
     return f"{subject} {verb} {name} by {shown}"
 
 
@@ -439,7 +460,11 @@ def explain(case: CaseFacts, causes: list[Cause], view: View, edges: list[Edge])
             sentences.append(cash)
         if path := _path_sentence(flow_path(view, edges, p)):
             sentences.append(path)
-    known = {d for d in [case.warning_date, case.amendment_date, *case.period_ends] if d}
+    known = {
+        d
+        for d in [case.warning_date, case.amendment_date, case.revision_date, *case.period_ends]
+        if d
+    }
     known |= {d for p in view for d in (p.start, p.end) if d}
     return Explanation(
         _headline(case, causes, lead, w),

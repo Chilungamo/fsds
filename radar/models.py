@@ -7,6 +7,8 @@ from datetime import date, datetime
 
 WARNING_FORMS = {"8-K", "8-K/A"}
 AMENDMENT_FORMS = {"10-K/A", "10-Q/A"}
+# M5: regular annual reports, queued only when their cover says an error was corrected
+REVISION_FORMS = {"10-K", "10-KT"}
 WATCHED_FORMS = WARNING_FORMS | AMENDMENT_FORMS
 NON_RELIANCE_ITEM = "4.02"
 

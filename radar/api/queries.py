@@ -267,7 +267,8 @@ def get_stats(conn: psycopg.Connection) -> dict[str, Any]:
                  FROM restatement_case rc
                  JOIN case_filing w ON w.case_id = rc.id AND w.role = 'warning'
                  JOIN filing fw ON fw.accession = w.accession
-                 JOIN case_filing a ON a.case_id = rc.id AND a.role = 'amendment'
+                 JOIN case_filing a ON a.case_id = rc.id
+                      AND a.role IN ('amendment', 'revision')
                  JOIN filing fa ON fa.accession = a.accession AND fa.filed_date >= fw.filed_date
                  GROUP BY rc.id) t"""
     ).fetchone()

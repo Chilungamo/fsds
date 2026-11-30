@@ -103,6 +103,13 @@ def test_scan_day_records_every_annual_report_once(conn):  # noqa: F811
         for x in conn.execute("SELECT * FROM cover_scan")
     }
     assert rows == {ADTRAN: (True, True), CABLE_ONE: (True, False), ACI: (False, None)}
+    # M5 step 2: the ticked reports are queued for the pipeline
+    queued = {
+        r["accession"]: (r["form"], r["source"])
+        for r in conn.execute("SELECT accession, form, source FROM filing")
+    }
+    assert queued == {ADTRAN: ("10-K", "cover_scan"), CABLE_ONE: ("10-K", "cover_scan")}
+    assert r.queued == 2
     again = scan_day(conn, edgar, date(2026, 2, 26))  # nothing fetched twice
     assert (again.scanned, again.flagged) == (0, [])
     assert scan_day(conn, edgar, date(2026, 2, 28)).available is False  # no index (weekend)

@@ -19,8 +19,15 @@ from radar.detect.triage import TRIAGE_VERSION, triage
 from radar.edgar.client import EdgarClient
 from radar.edgar.submissions import SubmissionsCache
 from radar.extract.ixbrl import extract, fmt_decimal
-from radar.models import AMENDMENT_FORMS, NON_RELIANCE_ITEM, WARNING_FORMS, FilingRef
+from radar.models import (
+    AMENDMENT_FORMS,
+    NON_RELIANCE_ITEM,
+    REVISION_FORMS,
+    WARNING_FORMS,
+    FilingRef,
+)
 from radar.parse.item402 import PARSER_VERSION, document_text, parse_item402
+from radar.parse.revision_note import revision_note
 from radar.storage import RawStore
 
 log = logging.getLogger(__name__)
@@ -77,6 +84,8 @@ class Pipeline:
                 return self._warning(row)
             if form in AMENDMENT_FORMS:
                 return self._amendment(row)
+            if form in REVISION_FORMS:
+                return self._revision(row)
             repo.finish_filing(self.conn, acc, "IGNORED", {"reason": "form not watched"})
             return Outcome(acc, form, "IGNORED")
         except Exception as exc:  # recorded on the row; retried up to MAX_ATTEMPTS
@@ -298,6 +307,83 @@ class Pipeline:
                 },
             )
         detail = f"{event} (triage {result.score})"
+        if self.enrich:
+            detail += self._enrich(row, raw, case_id)
+        self._explain(case_id)
+        return Outcome(acc, row["form"], "DONE", case_id, detail)
+
+    # --- 10-K with the cover's error-correction box ticked (M5) ---------------------------
+
+    def _revision(self, row: dict[str, Any]) -> Outcome:
+        """A regular annual report that corrects previously reported figures. It joins an
+        open case of the same company (typically a Big R warning corrected here instead of
+        by amendment), or opens a "little r" case: a correction made without declaring the
+        old statements unreliable."""
+        acc = row["accession"]
+        name, raw = self._download(row)
+        extraction = extract(raw)
+        cover = extraction.cover
+        scan = self.conn.execute(
+            "SELECT error_correction, recovery_analysis FROM cover_scan WHERE accession = %s",
+            (acc,),
+        ).fetchone()
+        # the scan read EDGAR's rendered cover; the document's own tag is the fallback
+        ticked = scan["error_correction"] if scan else None
+        if ticked is None:
+            ticked = cover.get("DocumentFinStmtErrorCorrectionFlag") == "true"
+        if not ticked:
+            repo.finish_filing(
+                self.conn, acc, "IGNORED", {"reason": "no error correction on the cover"}
+            )
+            return Outcome(acc, row["form"], "IGNORED")
+        changed = [r for r in extraction.rows if r.adjustment and not r.dims]
+        note = revision_note(raw)
+        meta = {
+            "cover": {k: v for k, v in cover.items() if k != "AmendmentDescription"},
+            "revision_note": note,
+            "recovery_analysis": scan["recovery_analysis"]
+            if scan
+            else cover.get("DocumentFinStmtRestatementRecoveryAnalysisFlag") == "true",
+        }
+        periods = _xbrl_periods(changed)
+        related = repo.case_for_filing(self.conn, acc) or repo.find_related_case(
+            self.conn, row["cik"], row["filed_date"], *AMENDMENT_LINK_DAYS
+        )
+        with self.conn.transaction():
+            if related is None:
+                case_id = repo.create_case(
+                    self.conn,
+                    row["cik"],
+                    "LITTLE_R",
+                    "CONFIRMED",  # the company itself says the figures were corrected
+                    confidence=1.0,
+                    summary={"company": row.get("company"), "revision_accessions": [acc]},
+                )
+                event = "case.created"
+            else:
+                case_id = related["id"]
+                prior = (related["summary"] or {}).get("revision_accessions", [])
+                fields: dict[str, Any] = {
+                    "summary": {"revision_accessions": sorted({*prior, acc})},
+                    "confidence": 1.0,
+                }
+                if related["status"] in ("PENDING", "NEEDS_REVIEW"):
+                    fields["status"] = "CONFIRMED"  # corrected in this report, not amended
+                    event = "case.confirmed"
+                else:
+                    event = "case.updated"
+                repo.update_case(self.conn, case_id, **fields)
+            repo.link_filing(self.conn, case_id, acc, "revision")
+            repo.add_periods(self.conn, case_id, periods, "xbrl")
+            repo.finish_filing(self.conn, acc, "DONE", meta, primary_doc=name)
+            repo.log_event(
+                self.conn,
+                event,
+                case_id,
+                acc,
+                {"form": row["form"], "role": "revision", "company": row.get("company")},
+            )
+        detail = event
         if self.enrich:
             detail += self._enrich(row, raw, case_id)
         self._explain(case_id)

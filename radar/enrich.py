@@ -202,7 +202,7 @@ def _unchanged_items(conn: psycopg.Connection, case_id: int) -> set[str]:
     rows = conn.execute(
         """SELECT f.meta->'deltas'->'face_items' AS items FROM case_filing cf
            JOIN filing f USING (accession)
-           WHERE cf.case_id = %s AND cf.role = 'amendment'""",
+           WHERE cf.case_id = %s AND cf.role IN ('amendment', 'revision')""",
         (case_id,),
     ).fetchall()
     items: set[str] = set()

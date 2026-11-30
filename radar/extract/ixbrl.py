@@ -273,8 +273,10 @@ def cover_facts(root: etree._Element) -> dict[str, str]:
     return out
 
 
-_TRUE = {"true", "yes", "1", "\u2612", "\u2611", "x"}  # ☒ ☑
-_FALSE = {"false", "no", "0", "\u2610", ""}  # ☐
+# ☒ ☑, and the Wingdings glyphs some filers use for the same boxes: ý (box with x), þ (box
+# with tick), ¨ (empty box)
+_TRUE = {"true", "yes", "1", "\u2612", "\u2611", "x", "\u00fd", "\u00fe"}
+_FALSE = {"false", "no", "0", "\u2610", "", "\u00a8", "o"}
 
 
 def normalize_flag(text: str) -> str:

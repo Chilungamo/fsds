@@ -184,7 +184,8 @@ def cmd_cover_scan(args: argparse.Namespace) -> int:
             print(
                 f"{r.day}: {r.listed} annual reports, {r.scanned} scanned, "
                 f"{len(r.flagged)} with an error correction"
-                + (f", {r.missing} without a cover report" if r.missing else ""),
+                + (f", {r.missing} without a cover report" if r.missing else "")
+                + (f", {r.queued} queued for processing" if r.queued else ""),
                 flush=True,
             )
     print(f"scanned {total}, error correction ticked on {flagged}")
@@ -267,7 +268,8 @@ def cmd_enrich(args: argparse.Namespace) -> int:
     with _db() as conn, EdgarClient() as edgar:
         todo = conn.execute(
             """SELECT f.*, cf.case_id FROM filing f
-               JOIN case_filing cf ON cf.accession = f.accession AND cf.role = 'amendment'
+               JOIN case_filing cf ON cf.accession = f.accession
+                    AND cf.role IN ('amendment', 'revision')
                JOIN restatement_case rc ON rc.id = cf.case_id
                WHERE rc.status IN ('CONFIRMED', 'NEEDS_REVIEW')
                  AND (%s::bigint IS NULL OR rc.id = %s)
